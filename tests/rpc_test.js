@@ -8,7 +8,9 @@ import {
     decodeCbor,
     DimRpcError,
     encodeCbor,
+    isCoordinatorAddress,
     isRpcAddress,
+    listModules,
     moduleAddress,
     MSG_REF,
     msgRef,
@@ -91,11 +93,46 @@ Deno.test("moduleAddress: by instance name, else by a class with one instance", 
     assertEquals(moduleAddress(MODULES, "Arm"), undefined)
     assertEquals(moduleAddress(null, "Arm"), undefined)
     assertThrows(() => moduleAddress(MODULES, "GO2Connection"), Error, "robot0/go2connection, robot1/go2connection")
+    const twoRuns = [MODULES[0], [
+        "Navigator",
+        "dimos.nav.Navigator",
+        [],
+        "runs/r1/hosts/h1/modules/Navigator",
+        "Navigator",
+    ]]
+    assertEquals(moduleAddress(twoRuns, "Navigator"), "runs/ab12/modules/Navigator") // the first listed
+    assertEquals(moduleAddress(twoRuns.toReversed(), "Navigator"), "runs/r1/hosts/h1/modules/Navigator")
+})
+
+Deno.test("listModules: a plain run's Coordinator, then hosted runs' Hosts in address order", async () => {
+    const bytes = (value) => encodeCbor(value, encodeMsg)
+    const host = (h) => [["Arm", "a.Arm", [], `runs/r1/hosts/${h}/modules/Arm`, "Arm"]]
+    const asked = []
+    const client = {
+        get(key) {
+            asked.push(key)
+            if (key.startsWith("dimos/rpc/Coordinator/")) {
+                return Promise.resolve([{ key, bytes: bytes([MODULES[0]]) }])
+            }
+            return Promise.resolve([{ key, bytes: bytes(host("h2")) }, { key, bytes: bytes(host("h1")) }])
+        },
+    }
+    const listed = await listModules(client, { decodeMsg })
+    assertEquals(listed.map((descriptor) => descriptor[3]), [
+        "runs/ab12/modules/Navigator",
+        "runs/r1/hosts/h1/modules/Arm",
+        "runs/r1/hosts/h2/modules/Arm",
+    ])
+    assertEquals(asked, ["dimos/rpc/Coordinator/list_modules", "dimos/rpc/runs/*/hosts/*/coordinator/list_modules"])
+    const none = await assertRejects(() => listModules({ get: () => Promise.resolve([]) }, { decodeMsg }), DimRpcError)
+    assertEquals(none.code, "no_answer")
 })
 
 Deno.test("isRpcAddress: the Coordinator and runs/ addresses go as they are", () => {
     assert(isRpcAddress("Coordinator") && isRpcAddress("runs/ab12/modules/Navigator"))
     assert(!isRpcAddress("Navigator") && !isRpcAddress("fleet/robot0/navigator"))
+    assert(isCoordinatorAddress("Coordinator") && isCoordinatorAddress("runs/r1/hosts/h1/coordinator"))
+    assert(!isCoordinatorAddress("runs/r1/hosts/h1/modules/coordinator"))
 })
 
 Deno.test("decodeCbor: what a dimos module returns", () => {

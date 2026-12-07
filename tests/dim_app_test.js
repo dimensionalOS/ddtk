@@ -302,18 +302,26 @@ Deno.test("DimApp: subscribe's update() changes the running subscription in plac
     })
 })
 
-/** A run whose Coordinator lists `modules` ([class, path, rpcs, address, instance name]) and whose modules echo. */
-function serveRun(client, modules) {
-    const reply = (value) => [{ key: "", bytes: encodeCbor(value, () => new Uint8Array()), encoding: "zenoh/bytes" }]
+/**
+ * A plain run whose Coordinator lists `modules()` ([class, path, rpcs, address, instance name]), hosted runs' Hosts
+ * listing `hosted()` (one list per Host), and modules that echo.
+ */
+function serveRun(client, modules, hosted = () => []) {
+    const reply = (value) => ({ key: "", bytes: encodeCbor(value, () => new Uint8Array()), encoding: "zenoh/bytes" })
     client.answer = (key, { payload }) => {
         if (key === "dimos/rpc/Coordinator/list_modules") {
-            return reply(modules())
+            return modules().length ? [reply(modules())] : []
         }
-        const served = modules().find(([, , , address]) => key.startsWith(`dimos/rpc/${address}/`))
+        if (key === "dimos/rpc/runs/*/hosts/*/coordinator/list_modules") {
+            return hosted().map(reply)
+        }
+        const served = [...modules(), ...hosted().flat()].find(([, , , address]) =>
+            key.startsWith(`dimos/rpc/${address}/`)
+        )
         if (!served || key.endsWith("/get_rpc_signatures")) {
-            return served ? reply([]) : []
+            return served ? [reply([])] : []
         }
-        return reply({ at: key, sent: decodeCbor(payload, () => null) })
+        return [reply({ at: key, sent: decodeCbor(payload, () => null) })]
     }
 }
 const called = (client) => client.queries.map(({ key }) => key)
@@ -330,6 +338,7 @@ Deno.test("DimApp.call: an instance name goes to the address the run's Coordinat
         await app.call("Arm.move", [3]) // its class, which has one instance
         assertEquals(called(client), [
             "dimos/rpc/Coordinator/list_modules",
+            "dimos/rpc/runs/*/hosts/*/coordinator/list_modules",
             "dimos/rpc/runs/ab12/modules/Navigator/get_rpc_signatures",
             "dimos/rpc/runs/ab12/modules/Navigator/plan_to",
             "dimos/rpc/runs/ab12/modules/fleet/robot0/arm/get_rpc_signatures",
@@ -350,7 +359,7 @@ Deno.test("DimApp.call: a restarted run (new hex) is found again once its old ad
         hex = "cd34"
         const after = await app.call("Navigator.plan_to", [])
         assertEquals(after.at, "dimos/rpc/runs/cd34/modules/Navigator/plan_to")
-        assertEquals(called(client).filter((key) => key.endsWith("list_modules")).length, 2)
+        assertEquals(called(client).filter((key) => key === "dimos/rpc/Coordinator/list_modules").length, 2)
     })
 })
 
@@ -361,7 +370,37 @@ Deno.test("DimApp.call: the Coordinator and a full address go as they are; an un
         assertEquals(listed[0][4], "Navigator")
         await app.call("runs/ab12/modules/Navigator.plan_to", [])
         assertEquals(called(client).filter((key) => key.endsWith("list_modules")).length, 1) // only the explicit one
+        await app.call("runs/r1/hosts/h1/coordinator.list_modules").catch(() => {}) // a hosted one: no get_rpc_signatures
+        assertEquals(called(client).at(-1), "dimos/rpc/runs/r1/hosts/h1/coordinator/list_modules")
         const error = await assertRejects(() => app.call("Arm.move", []), DimRpcError, "running: Navigator")
+        assertEquals(error.code, "no_answer")
+    })
+})
+
+Deno.test("DimApp.call: hosted runs' modules too; the same name is the plain run's, then the first Host's", async () => {
+    await withApp({ msgs: fakeMsgs() }, async (app, client) => {
+        const host = (h) => [
+            ["Arm", "a.Arm", ["move"], `runs/r1/hosts/${h}/modules/Arm`, "Arm"],
+            ["Arm", "a.Arm", ["move"], `runs/r1/hosts/${h}/modules/${h}/arm`, `${h}/arm`],
+        ]
+        let plain = []
+        serveRun(client, () => plain, () => [host("h2"), host("h1")])
+        assertEquals((await app.call("Arm.move", [])).at, "dimos/rpc/runs/r1/hosts/h1/modules/Arm/move")
+        assertEquals((await app.call("h2/arm.move", [])).at, "dimos/rpc/runs/r1/hosts/h2/modules/h2/arm/move")
+        assertEquals(
+            (await app.call("runs/r1/hosts/h2/modules/Arm.move", [])).at,
+            "dimos/rpc/runs/r1/hosts/h2/modules/Arm/move",
+        )
+        plain = [["Arm", "a.Arm", ["move"], "runs/ab12/modules/Arm", "Arm"]]
+        await app.call("Nav.plan", []).catch(() => {}) // not listed: asks the Coordinators again
+        assertEquals((await app.call("Arm.move", [])).at, "dimos/rpc/runs/ab12/modules/Arm/move")
+    })
+})
+
+Deno.test("DimApp.call: no Coordinator answering is no_answer", async () => {
+    await withApp({ msgs: fakeMsgs() }, async (app, client) => {
+        serveRun(client, () => [])
+        const error = await assertRejects(() => app.call("Arm.move", []), DimRpcError, "no dimos Coordinator answered")
         assertEquals(error.code, "no_answer")
     })
 })

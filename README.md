@@ -301,11 +301,15 @@ The name is `"<instance name>.<method>"`. The instance name is the module's name
 name (`Navigator`), or under `blueprint.namespace(...)` the namespaced instance name, whose last part is the lowercase
 module name (`fleet/robot0/navigator`). A class name also works when the class has one instance. A call is what dimos
 modules send each other (`ZenohRPC`): a zenoh query on `dimos/rpc/<address>/<method>` with the CBOR of
-`[args, kwargs]`. A module's address is `runs/<hex>/modules/<instance name>`, with a random hex per run, so the first
-call asks the run's Coordinator (`dimos/rpc/Coordinator/list_modules`, the one fixed address) and the DimApp keeps the
-answer. A call that gets no answer asks the Coordinator again, once, since a restarted blueprint has new addresses.
-`"Coordinator.<method>"` and a full address (`"runs/<hex>/modules/arm.stop"`) are called as they are. The keys have no
-Desktop prefix, so when two runs answer the same query (two Coordinators), the first reply wins. The first call to an
+`[args, kwargs]`. A module's address is `runs/<hex>/modules/<instance name>`, with a random hex per run, or in a
+hosted run (dimos/hosted) `runs/<run id>/hosts/<host>/modules/<instance name>`. So the first call asks every running
+Coordinator for its modules (`list_modules`: a plain run's at `dimos/rpc/Coordinator`, the one fixed address, and each
+hosted run's Hosts at `dimos/rpc/runs/*/hosts/*/coordinator`, one query each that ends once they have all answered) and
+the DimApp keeps the answer. A call that gets no answer asks again, once, since a restarted blueprint has new
+addresses. When two runs or Hosts have the same instance name, a plain run's wins, then the hosted one first in
+address order; pass the full address to pick another. `"Coordinator.<method>"` and a full address
+(`"runs/<hex>/modules/arm.stop"`, `"runs/<run id>/hosts/<host>/coordinator.list_modules"`) are called as they are, and
+when two runs answer one query (two plain Coordinators on one bus), the first reply wins. The first call to an
 instance asks it for its signatures (`get_rpc_signatures`, what
 `dimos shell` shows), so a plain object given to a parameter annotated with a message class is sent as that message
 (its LCM bytes plus its class). Where the annotation doesn't name the class (`list[Twist]`, `Twist | None`), wrap it:
