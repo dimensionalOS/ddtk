@@ -59,13 +59,17 @@ export class DimRpcError extends Error {
     }
 }
 
-/** The zenoh key of method `name`: "Navigator.plan_to", "Navigator/plan_to" and "fleet/robot0/arm/move" all work. */
-export function rpcKey(name) {
-    const path = String(name).replace(/^\/+|\/+$/g, "").replace(/^dimos\/rpc\//, "").replace(/\.([^./]+)$/, "/$1")
-    if (!/[^/]\/[^/]+$/.test(path)) {
-        throw new Error(`[dim-app] not a module method: ${JSON.stringify(name)} (use "<instance>.<method>")`)
+/**
+ * `{ instance, method, key }` of "<instance id>.<method>", e.g. "fleet/robot0/navigator.plan": the instance id is the
+ * module's name in the running blueprint (namespaces and instance names never hold a dot), the key its zenoh query.
+ */
+export function rpcName(name) {
+    const match = /^([^.\s]+)\.([A-Za-z_]\w*)$/.exec(String(name))
+    if (!match || match[1].startsWith("/") || match[1].endsWith("/")) {
+        throw new Error(`[dim-app] not a module method: ${JSON.stringify(name)} (use "<instance id>.<method>")`)
     }
-    return `dimos/rpc/${path}`
+    const [, instance, method] = match
+    return { instance, method, key: `dimos/rpc/${instance}/${method}` }
 }
 
 /** The Python class dimos keeps message type `<pkg>.<Type>` in: dimos/msgs/<pkg>/<Type>.py's `<Type>`. */
@@ -579,7 +583,7 @@ export async function callRpc(
     args,
     { kwargs, timeoutMs = 30_000, encodeMsg, decodeMsg, params, isMsgType },
 ) {
-    const key = rpcKey(name)
+    const { key } = rpcName(name)
     const isKwargs = args !== undefined && !Array.isArray(args)
     const positional = isKwargs ? [] : args ?? []
     const keywords = { ...(isKwargs ? args : {}), ...kwargs }

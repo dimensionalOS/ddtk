@@ -282,7 +282,8 @@ is the zenoh-gateway client). Other options go to `getZenoh()` (e.g. `connectOpt
 import { DimApp, DimRpcError, ndarray, rpcMsg } from "./dim-app/mod.js"
 
 const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
-const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // keyword arguments
+const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // "<instance id>.<method>", keyword arguments
+await app.call("fleet/robot0/navigator.plan_to", { x: 1.5, y: -0.2 }) // an instance under a blueprint namespace
 await app.call("Arm.move", [{ position: { x: 0.4 } }]) // `def move(self, pose: Pose)`: sent as a Pose
 await app.call("Arm.path", [[rpcMsg("geometry_msgs.Pose", { position: { x: 0.4 } })]]) // `poses: list[Pose]`
 await app.call("Mapper.mask", [ndarray(new Float32Array(16), [4, 4])]) // a NumPy array (a typed array is 1-D)
@@ -295,9 +296,11 @@ try {
 }
 ```
 
-A call is what dimos modules send each other (`ZenohRPC`): a zenoh query on `dimos/rpc/<instance>/<method>` with the
-CBOR of `[args, kwargs]`. The instance is the module's name in the running blueprint (its class name, or the instance
-name the blueprint gave it). The first call to an instance asks it for its signatures (`get_rpc_signatures`, what
+The name is always `"<instance id>.<method>"`. The instance id is the module's name in the running blueprint: its class
+name (`Navigator`), or under `blueprint.namespace(...)` the namespaced instance name, whose last part is the lowercase
+module name (`fleet/robot0/navigator`). A call is what dimos modules send each other (`ZenohRPC`): a zenoh query on
+`dimos/rpc/<instance id>/<method>` with the CBOR of `[args, kwargs]`. The keys have no Desktop prefix, so two runs
+serving the same instance id both answer, and the first reply wins. The first call to an instance asks it for its signatures (`get_rpc_signatures`, what
 `dimos shell` shows), so a plain object given to a parameter annotated with a message class is sent as that message
 (its LCM bytes plus its class). Where the annotation doesn't name the class (`list[Twist]`, `Twist | None`), wrap it:
 `rpcMsg("<pkg>.<Type>", value)`. A message a call returned goes back as itself, a typed array or `ndarray(data, shape)` is a NumPy array, a Uint8Array is `bytes`, a JS number that is a whole number

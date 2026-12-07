@@ -29,8 +29,8 @@ export interface CallOptions {
     /** default 30000; the gateway caps it at 60000 */
     timeoutMs?: number
 }
-/** `dimos/rpc/<instance>/<method>` for "<instance>.<method>" or "<instance>/<method>" */
-export declare function rpcKey(name: string): string
+/** `{ instance, method, key }` of "<instance id>.<method>" (key: `dimos/rpc/<instance id>/<method>`) */
+export declare function rpcName(name: string): { instance: string; method: string; key: string }
 /** `dimos.msgs.<pkg>.<Type>:<Type>` for "<pkg>.<Type>" */
 export declare function msgRef(type: string): string
 export declare function msgTypeOfRef(ref: string): string

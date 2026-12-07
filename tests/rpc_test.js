@@ -11,8 +11,8 @@ import {
     MSG_REF,
     msgRef,
     ndarray,
-    rpcKey,
     rpcMsg,
+    rpcName,
 } from "../source/rpc.js"
 
 const hex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16))
@@ -49,12 +49,16 @@ const decodeMsg = (type, bytes) => {
     return { x: view.getFloat64(8), y: view.getFloat64(16), z: view.getFloat64(24) }
 }
 
-Deno.test("rpcKey: <instance>.<method> or a path", () => {
-    assertEquals(rpcKey("Navigator.plan_to"), "dimos/rpc/Navigator/plan_to")
-    assertEquals(rpcKey("Navigator/plan_to"), "dimos/rpc/Navigator/plan_to")
-    assertEquals(rpcKey("fleet/robot0/arm.move"), "dimos/rpc/fleet/robot0/arm/move")
-    assertEquals(rpcKey("dimos/rpc/Arm/stop"), "dimos/rpc/Arm/stop")
-    assertThrows(() => rpcKey("plan_to"))
+Deno.test("rpcName: <instance id>.<method>, the only form", () => {
+    assertEquals(rpcName("Navigator.plan_to"), {
+        instance: "Navigator",
+        method: "plan_to",
+        key: "dimos/rpc/Navigator/plan_to",
+    })
+    assertEquals(rpcName("fleet/robot0/navigator.plan").key, "dimos/rpc/fleet/robot0/navigator/plan")
+    for (const bad of ["plan_to", "Navigator/plan_to", "dimos/rpc/Arm/stop", "a.b.c", "/Arm.stop", "Arm.", ".stop"]) {
+        assertThrows(() => rpcName(bad), Error, "not a module method")
+    }
     assertEquals(msgRef("geometry_msgs.Twist"), "dimos.msgs.geometry_msgs.Twist:Twist")
 })
 
