@@ -5,6 +5,7 @@
 //     const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
 //     const off = app.subscribe("odom", (odom, info) => draw(odom.pose.pose.position)) // info: { key, type, receivedAt }
 //     await app.publish("cmd_vel", "geometry_msgs.Twist", { linear: { x: 0.3 } })
+//     const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // a module's @rpc method
 //
 // dimos publishes topic `<topic>` of type `<pkg>.<Type>` on the zenoh key `dimos/<topic>/<pkg>.<Type>`, so a
 // subscription is `dimos/<topic>/*` and each sample's type is its key's last chunk. The codec is the module the dimos
@@ -13,6 +14,7 @@
 
 import { getZenoh, updatedOptions } from "./zenoh.js"
 import { rosCodec, rosTypeName, rosTypeOfSample } from "./ros.js"
+import { callRpc } from "./rpc.js"
 
 const MISSING_ENDPOINT = 'DimApp needs msgDecodeEndpoint, e.g. "../../gateways/dimos/msgs.js" ' +
     '(and declare GET /msgs.js under uses: "@dimos-gateway" in dimos.yaml)'
@@ -220,6 +222,40 @@ export class DimApp {
             throw new Error(`[dim-app] can't encode ${type}: ${this.msgDecodeEndpoint} didn't load`)
         }
         return msgs.lookup(type)
+    }
+
+    /**
+     * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance>.<method>"
+     * (the instance is the module's name in the running blueprint, e.g. "Navigator" or "fleet/robot0/arm"). `args` is an
+     * array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an array). A message
+     * argument is `rpcMsg("<pkg>.<Type>", value)` (or a message an earlier call returned); a NumPy array is a typed
+     * array, or `ndarray(data, shape)`; a Uint8Array is `bytes`. Resolves to the return value, decoded (see rpc.js's
+     * decodeCbor); rejects with a DimRpcError: `code` "exception" (the method raised: `typeName`, `args`, `traceback`),
+     * "no_answer" (no module answered within `timeoutMs`, default 30 s, at most the gateway's 60 s) or "bad_reply".
+     * The app's dimos.yaml must let the page query them: a `zenoh:` rule with `messages: [query, reply]` on
+     * `dimos/rpc/**` (or the exact methods).
+     * @param {string} name
+     * @param {unknown[] | Record<string, unknown>} [args]
+     * @param {{ kwargs?: Record<string, unknown>, timeoutMs?: number }} [options]
+     */
+    async call(name, args, options = {}) {
+        const msgs = await this.msgsReady
+        const encodeMsg = (type, value) => {
+            if (!msgs) {
+                throw new Error(`[dim-app] can't encode ${type}: ${this.msgDecodeEndpoint} didn't load`)
+            }
+            return msgs.lookup(type).encode(value)
+        }
+        const decodeMsg = (type, bytes, ref) => {
+            try {
+                return msgs.lookup(type).decode(bytes)
+            } catch (error) {
+                this.#warnOnce(`rpc:${ref}`, `can't decode a ${ref} in an RPC result; passing { ref, bytes }`, error)
+                return { ref, bytes }
+            }
+        }
+        await this.zenoh.ready
+        return await callRpc(this.zenoh.client, name, args, { ...options, encodeMsg, decodeMsg })
     }
 
     /**

@@ -5,6 +5,7 @@
 //     import { DimApp, initTheme } from "./dim-app/mod.js"
 
 export { DimApp, dimosKey } from "./source/dim_app.js"
+export { DimRpcError, ndarray, rpcKey, rpcMsg } from "./source/rpc.js"
 export { appBase, checkTopic, getZenoh } from "./source/zenoh.js"
 export { rosCodec, rosTypeName, rosTypeOfSample } from "./source/ros.js"
 export { readDimosApp } from "./source/app_env.js"

@@ -276,6 +276,48 @@ the codec doesn't know arrives as raw bytes (one warning). `msgDecodeEndpoint` i
 absolute) and imported once; `app.msgs` is that module, `app.zenoh` the page's shared connection below (its `.client`
 is the zenoh-gateway client). Other options go to `getZenoh()` (e.g. `connectOptions: { heartbeatHz: 5 }` for deadmen).
 
+### Page: calling a module's RPCs — [rpc.js](source/rpc.js)
+
+```js
+import { DimApp, DimRpcError, ndarray, rpcMsg } from "./dim-app/mod.js"
+
+const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
+const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // keyword arguments
+await app.call("Arm.move", [rpcMsg("geometry_msgs.Pose", { position: { x: 0.4 } })]) // positional; a message
+await app.call("Mapper.mask", [ndarray(new Float32Array(16), [4, 4])]) // a NumPy array (a typed array is 1-D)
+try {
+    await app.call("Arm.move", [42])
+} catch (error) {
+    if (error instanceof DimRpcError && error.code === "exception") {
+        console.log(error.typeName, error.args, error.traceback) // the method raised: its remote traceback
+    }
+}
+```
+
+A call is what dimos modules send each other (`ZenohRPC`): a zenoh query on `dimos/rpc/<instance>/<method>` with the
+CBOR of `[args, kwargs]`. The instance is the module's name in the running blueprint (its class name, or the instance
+name the blueprint gave it). Nothing converts arguments by type: a message goes as `rpcMsg("<pkg>.<Type>", value)` (the
+LCM bytes plus its dimos class, `dimos.msgs.<pkg>.<Type>:<Type>`), a message a call returned goes back as itself, a
+typed array or `ndarray(data, shape)` is a NumPy array, a Uint8Array is `bytes`, a JS number that is a whole number
+is an `int` (pass a float-typed array or 0.5 steps otherwise), a bigint is an `int` up to 64 bits. Results come back
+decoded: messages by type, NumPy arrays as typed arrays (`{ dtype, shape, data }` past 1-D), tuples and sets as arrays,
+dataclasses and pydantic models as their fields, ints past 2^53 as bigints. A failed call rejects with a `DimRpcError`:
+`code` is `"exception"` (with `typeName`, `typeModule`, `args`, `traceback`), `"no_answer"` (no module serves it; the
+timeout is `{ timeoutMs }`, default 30 s, at most the gateway's 60 s) or `"bad_reply"`.
+
+The page needs the zenoh grant, which covers every method under the keys it lists (`stop` included), so list exact
+methods where you can:
+
+```yaml
+zenoh:
+    default_permission: deny
+    read:
+        - id: rpc
+          messages: [query, reply]
+          key_exprs: ["dimos/rpc/Navigator/plan_to", "dimos/rpc/Arm/*"]
+          permission: allow
+```
+
 ### Page: ROS 2 messages (CDR) — [ros.js](source/ros.js)
 
 ```js

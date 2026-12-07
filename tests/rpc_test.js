@@ -1,0 +1,143 @@
+// deno test -A tests/rpc_test.js
+// The hex fixtures are dimos's own CBOR (dimos/protocol/encode/cbor.py `encode`), so decoding them checks dim-app against
+// what a dimos module sends.
+import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1"
+import {
+    callRpc,
+    decodeCbor,
+    DimRpcError,
+    encodeCbor,
+    MSG_REF,
+    msgRef,
+    ndarray,
+    rpcKey,
+    rpcMsg,
+} from "../source/rpc.js"
+
+const hex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16))
+const toHex = (bytes) => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+
+// {"tup": (1, "x"), "set": {3}, "big": 2**60, "huge": -(2**70), "f32": np.float32(1.5),
+//  "arr": np.arange(6, dtype="<i4").reshape(2, 3), "vec": np.array([1.0, 2.5]), "keys": {1: "one"}, "bytes": b"\0\1"}
+const RESULT = "a963747570d90fc88201617863736574d90fca8103636269671b10000000000000006468756765c3493fffffffffffffffff" +
+    "63663332d90fcd82633c6634440000c03f63617272d90fcc83633c6934820203581800000000010000000200000003000000040000000500" +
+    "000063766563d90fcc83633c6638810250000000000000f03f0000000000000440646b657973a101636f6e65656279746573420001"
+// Vector3(1, 2, 3)
+const VECTOR3 =
+    "d90fcf82782864696d6f732e6d7367732e67656f6d657472795f6d7367732e566563746f72333a566563746f72335820ae7e5fba5e" +
+    "eca11e3ff000000000000040000000000000004008000000000000"
+// serialize_exception(ValueError("bad", 3)), its traceback shortened
+const EXCEPTION =
+    "a469747970655f6e616d656a56616c75654572726f726b747970655f6d6f64756c65686275696c74696e736461726773d90fc8" +
+    "8263626164036974726163656261636b783a54726163656261636b20286d6f737420726563656e742063616c6c206c617374293a0a56616c" +
+    "75654572726f723a202827626164272c2033290a"
+
+/** A one-type codec: geometry_msgs.Vector3 as its LCM bytes (fingerprint + 3 big-endian doubles). */
+const VECTOR3_FP = hex("ae7e5fba5eeca11e")
+const encodeMsg = (type, { x = 0, y = 0, z = 0 }) => {
+    assertEquals(type, "geometry_msgs.Vector3")
+    const bytes = new Uint8Array(32)
+    bytes.set(VECTOR3_FP)
+    const view = new DataView(bytes.buffer)
+    ;[x, y, z].forEach((value, index) => view.setFloat64(8 + index * 8, value))
+    return bytes
+}
+const decodeMsg = (type, bytes) => {
+    assertEquals(type, "geometry_msgs.Vector3")
+    const view = new DataView(bytes.buffer, bytes.byteOffset)
+    return { x: view.getFloat64(8), y: view.getFloat64(16), z: view.getFloat64(24) }
+}
+
+Deno.test("rpcKey: <instance>.<method> or a path", () => {
+    assertEquals(rpcKey("Navigator.plan_to"), "dimos/rpc/Navigator/plan_to")
+    assertEquals(rpcKey("Navigator/plan_to"), "dimos/rpc/Navigator/plan_to")
+    assertEquals(rpcKey("fleet/robot0/arm.move"), "dimos/rpc/fleet/robot0/arm/move")
+    assertEquals(rpcKey("dimos/rpc/Arm/stop"), "dimos/rpc/Arm/stop")
+    assertThrows(() => rpcKey("plan_to"))
+    assertEquals(msgRef("geometry_msgs.Twist"), "dimos.msgs.geometry_msgs.Twist:Twist")
+})
+
+Deno.test("decodeCbor: what a dimos module returns", () => {
+    const value = decodeCbor(hex(RESULT), decodeMsg)
+    assertEquals(value.tup, [1, "x"])
+    assertEquals(value.set, [3])
+    assertEquals(value.big, 2n ** 60n)
+    assertEquals(value.huge, -(2n ** 70n))
+    assertEquals(value.f32, 1.5)
+    assertEquals(value.arr, { dtype: "<i4", shape: [2, 3], data: new Int32Array([0, 1, 2, 3, 4, 5]) })
+    assertEquals(value.vec, new Float64Array([1, 2.5]))
+    assertEquals(value.keys, { "1": "one" })
+    assertEquals(value.bytes, new Uint8Array([0, 1]))
+})
+
+Deno.test("messages: decoded by type, and a decoded one goes back as its own class", () => {
+    const vector = decodeCbor(hex(VECTOR3), decodeMsg)
+    assertEquals(vector, { x: 1, y: 2, z: 3 })
+    assertEquals(vector[MSG_REF], "dimos.msgs.geometry_msgs.Vector3:Vector3")
+    assertEquals(toHex(encodeCbor(vector, encodeMsg)), VECTOR3)
+    assertEquals(toHex(encodeCbor(rpcMsg("geometry_msgs.Vector3", { x: 1, y: 2, z: 3 }), encodeMsg)), VECTOR3)
+})
+
+Deno.test("encodeCbor: numbers, bytes and arrays as dimos decodes them", () => {
+    // [[1, -1, 1.5, -0.0, 2**62], {}]
+    assertEquals(
+        toHex(encodeCbor([[1, -1, 1.5, -0, 2n ** 62n], {}], encodeMsg)),
+        "82850120fb3ff8000000000000fb80000000000000001b4000000000000000a0",
+    )
+    assertEquals(toHex(encodeCbor(new Uint8Array([1, 2]), encodeMsg)), "420102")
+    // dimos encode() of np.array([1.0, 2.5]) and np.arange(4, dtype="<i2").reshape(2, 2)
+    assertEquals(
+        toHex(encodeCbor(new Float64Array([1, 2.5]), encodeMsg)),
+        "d90fcc83633c6638810250000000000000f03f0000000000000440",
+    )
+    assertEquals(
+        toHex(encodeCbor(ndarray(new Int16Array([0, 1, 2, 3]), [2, 2]), encodeMsg)),
+        "d90fcc83633c6932820202480000010002000300",
+    )
+    assertThrows(() => encodeCbor(ndarray(new Int16Array(3), [2, 2]), encodeMsg), TypeError, "doesn't hold")
+    assertThrows(() => encodeCbor(new Date(), encodeMsg), TypeError, "Date instance")
+    assertThrows(() => encodeCbor(2n ** 64n, encodeMsg), TypeError, "64 bits")
+})
+
+/** A gateway client whose get() answers with `replies` and records what it was asked. */
+function fakeClient(replies) {
+    const asked = []
+    return {
+        asked,
+        get(key, options) {
+            asked.push({ key, ...options })
+            return Promise.resolve(replies)
+        },
+    }
+}
+
+Deno.test("callRpc: sends [args, kwargs] and returns the decoded result", async () => {
+    const client = fakeClient([{ key: "dimos/rpc/Nav/plan", bytes: hex(VECTOR3), encoding: "zenoh/bytes" }])
+    const result = await callRpc(client, "Nav.plan", { goal: rpcMsg("geometry_msgs.Vector3", { x: 1 }) }, {
+        encodeMsg,
+        decodeMsg,
+    })
+    assertEquals(result, { x: 1, y: 2, z: 3 })
+    const [{ key, payload, target, consolidation }] = client.asked
+    assertEquals([key, target, consolidation], ["dimos/rpc/Nav/plan", "all", "none"])
+    const sent = decodeCbor(payload, decodeMsg)
+    assertEquals(sent, [[], { goal: { x: 1, y: 0, z: 0 } }])
+})
+
+Deno.test("callRpc: a raised exception rejects with its type, args and traceback", async () => {
+    const client = fakeClient([{ key: null, bytes: hex(EXCEPTION), error: true, encoding: "dimos/rpc-exception" }])
+    const error = await assertRejects(() => callRpc(client, "Arm.move", [1], { encodeMsg, decodeMsg }), DimRpcError)
+    assertEquals(
+        [error.code, error.message, error.typeName, error.typeModule, error.args],
+        ["exception", "ValueError: bad, 3", "ValueError", "builtins", ["bad", 3]],
+    )
+    assert(error.traceback.startsWith("Traceback"))
+})
+
+Deno.test("callRpc: nobody serving the method is no_answer", async () => {
+    const error = await assertRejects(
+        () => callRpc(fakeClient([]), "Arm.move", [], { encodeMsg, decodeMsg }),
+        DimRpcError,
+    )
+    assertEquals(error.code, "no_answer")
+})
