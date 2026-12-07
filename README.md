@@ -282,11 +282,12 @@ is the zenoh-gateway client). Other options go to `getZenoh()` (e.g. `connectOpt
 import { DimApp, DimRpcError, ndarray, rpcMsg } from "./dim-app/mod.js"
 
 const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
-const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // "<instance id>.<method>", keyword arguments
+const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // "<instance name>.<method>", keyword arguments
 await app.call("fleet/robot0/navigator.plan_to", { x: 1.5, y: -0.2 }) // an instance under a blueprint namespace
 await app.call("Arm.move", [{ position: { x: 0.4 } }]) // `def move(self, pose: Pose)`: sent as a Pose
 await app.call("Arm.path", [[rpcMsg("geometry_msgs.Pose", { position: { x: 0.4 } })]]) // `poses: list[Pose]`
 await app.call("Mapper.mask", [ndarray(new Float32Array(16), [4, 4])]) // a NumPy array (a typed array is 1-D)
+const modules = await app.call("Coordinator.list_modules") // [class, path, rpc names, address, instance name] each
 try {
     await app.call("Arm.move", [42])
 } catch (error) {
@@ -296,22 +297,28 @@ try {
 }
 ```
 
-The name is always `"<instance id>.<method>"`. The instance id is the module's name in the running blueprint: its class
+The name is `"<instance name>.<method>"`. The instance name is the module's name in the running blueprint: its class
 name (`Navigator`), or under `blueprint.namespace(...)` the namespaced instance name, whose last part is the lowercase
-module name (`fleet/robot0/navigator`). A call is what dimos modules send each other (`ZenohRPC`): a zenoh query on
-`dimos/rpc/<instance id>/<method>` with the CBOR of `[args, kwargs]`. The keys have no Desktop prefix, so two runs
-serving the same instance id both answer, and the first reply wins. The first call to an instance asks it for its signatures (`get_rpc_signatures`, what
+module name (`fleet/robot0/navigator`). A class name also works when the class has one instance. A call is what dimos
+modules send each other (`ZenohRPC`): a zenoh query on `dimos/rpc/<address>/<method>` with the CBOR of
+`[args, kwargs]`. A module's address is `runs/<hex>/modules/<instance name>`, with a random hex per run, so the first
+call asks the run's Coordinator (`dimos/rpc/Coordinator/list_modules`, the one fixed address) and the DimApp keeps the
+answer. A call that gets no answer asks the Coordinator again, once, since a restarted blueprint has new addresses.
+`"Coordinator.<method>"` and a full address (`"runs/<hex>/modules/arm.stop"`) are called as they are. The keys have no
+Desktop prefix, so when two runs answer the same query (two Coordinators), the first reply wins. The first call to an
+instance asks it for its signatures (`get_rpc_signatures`, what
 `dimos shell` shows), so a plain object given to a parameter annotated with a message class is sent as that message
 (its LCM bytes plus its class). Where the annotation doesn't name the class (`list[Twist]`, `Twist | None`), wrap it:
 `rpcMsg("<pkg>.<Type>", value)`. A message a call returned goes back as itself, a typed array or `ndarray(data, shape)` is a NumPy array, a Uint8Array is `bytes`, a JS number that is a whole number
 is an `int` (pass a float-typed array or 0.5 steps otherwise), a bigint is an `int` up to 64 bits. Results come back
 decoded: messages by type, NumPy arrays as typed arrays (`{ dtype, shape, data }` past 1-D), tuples and sets as arrays,
 dataclasses and pydantic models as their fields, ints past 2^53 as bigints. A failed call rejects with a `DimRpcError`:
-`code` is `"exception"` (with `typeName`, `typeModule`, `args`, `traceback`), `"no_answer"` (no module serves it; the
-timeout is `{ timeoutMs }`, default 30 s, at most the gateway's 60 s) or `"bad_reply"`.
+`code` is `"exception"` (with `typeName`, `typeModule`, `args`, `traceback`), `"no_answer"` (no module serves it, or
+the run has no such instance; the timeout is `{ timeoutMs }`, default 30 s, at most the gateway's 60 s) or
+`"bad_reply"`.
 
-The page needs the zenoh grant, which covers every method under the keys it lists (`stop` included), so list exact
-methods where you can:
+The page needs the zenoh grant on `dimos/rpc/**`: the addresses' hex is random, so no narrower key holds them. It
+covers every method of every module (`stop` included), so call only what the page means to:
 
 ```yaml
 zenoh:
@@ -319,7 +326,7 @@ zenoh:
     read:
         - id: rpc
           messages: [query, reply]
-          key_exprs: ["dimos/rpc/Navigator/plan_to", "dimos/rpc/Arm/*"]
+          key_exprs: ["dimos/rpc/**"]
           permission: allow
 ```
 

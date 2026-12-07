@@ -1,6 +1,7 @@
 // deno test -A tests/dim_app_test.js
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1"
 import { DimApp, dimosKey } from "../source/dim_app.js"
+import { decodeCbor, DimRpcError, encodeCbor } from "../source/rpc.js"
 import { fakes, tick } from "./test_fakes.js"
 
 const HREF = "http://h:7341/apps/my-app/"
@@ -298,5 +299,69 @@ Deno.test("DimApp: subscribe's update() changes the running subscription in plac
         early()
         assertEquals(client.open().length, 0)
         await assertRejects(() => off.update({ maxHz: 1 }), Error, "closed subscription")
+    })
+})
+
+/** A run whose Coordinator lists `modules` ([class, path, rpcs, address, instance name]) and whose modules echo. */
+function serveRun(client, modules) {
+    const reply = (value) => [{ key: "", bytes: encodeCbor(value, () => new Uint8Array()), encoding: "zenoh/bytes" }]
+    client.answer = (key, { payload }) => {
+        if (key === "dimos/rpc/Coordinator/list_modules") {
+            return reply(modules())
+        }
+        const served = modules().find(([, , , address]) => key.startsWith(`dimos/rpc/${address}/`))
+        if (!served || key.endsWith("/get_rpc_signatures")) {
+            return served ? reply([]) : []
+        }
+        return reply({ at: key, sent: decodeCbor(payload, () => null) })
+    }
+}
+const called = (client) => client.queries.map(({ key }) => key)
+
+Deno.test("DimApp.call: an instance name goes to the address the run's Coordinator gives, asked once", async () => {
+    await withApp({ msgs: fakeMsgs() }, async (app, client) => {
+        serveRun(client, () => [
+            ["Navigator", "dimos.nav.Navigator", ["plan_to"], "runs/ab12/modules/Navigator", "Navigator"],
+            ["Arm", "dimos.arm.Arm", ["move"], "runs/ab12/modules/fleet/robot0/arm", "fleet/robot0/arm"],
+        ])
+        const plan = await app.call("Navigator.plan_to", { x: 1 })
+        assertEquals(plan, { at: "dimos/rpc/runs/ab12/modules/Navigator/plan_to", sent: [[], { x: 1 }] })
+        await app.call("fleet/robot0/arm.move", [2])
+        await app.call("Arm.move", [3]) // its class, which has one instance
+        assertEquals(called(client), [
+            "dimos/rpc/Coordinator/list_modules",
+            "dimos/rpc/runs/ab12/modules/Navigator/get_rpc_signatures",
+            "dimos/rpc/runs/ab12/modules/Navigator/plan_to",
+            "dimos/rpc/runs/ab12/modules/fleet/robot0/arm/get_rpc_signatures",
+            "dimos/rpc/runs/ab12/modules/fleet/robot0/arm/move",
+            "dimos/rpc/runs/ab12/modules/fleet/robot0/arm/move",
+        ])
+    })
+})
+
+Deno.test("DimApp.call: a restarted run (new hex) is found again once its old address doesn't answer", async () => {
+    await withApp({ msgs: fakeMsgs() }, async (app, client) => {
+        let hex = "ab12"
+        serveRun(
+            client,
+            () => [["Navigator", "n.Navigator", ["plan_to"], `runs/${hex}/modules/Navigator`, "Navigator"]],
+        )
+        await app.call("Navigator.plan_to", [])
+        hex = "cd34"
+        const after = await app.call("Navigator.plan_to", [])
+        assertEquals(after.at, "dimos/rpc/runs/cd34/modules/Navigator/plan_to")
+        assertEquals(called(client).filter((key) => key.endsWith("list_modules")).length, 2)
+    })
+})
+
+Deno.test("DimApp.call: the Coordinator and a full address go as they are; an unknown name is no_answer", async () => {
+    await withApp({ msgs: fakeMsgs() }, async (app, client) => {
+        serveRun(client, () => [["Navigator", "n.Navigator", ["plan_to"], "runs/ab12/modules/Navigator", "Navigator"]])
+        const listed = await app.call("Coordinator.list_modules")
+        assertEquals(listed[0][4], "Navigator")
+        await app.call("runs/ab12/modules/Navigator.plan_to", [])
+        assertEquals(called(client).filter((key) => key.endsWith("list_modules")).length, 1) // only the explicit one
+        const error = await assertRejects(() => app.call("Arm.move", []), DimRpcError, "running: Navigator")
+        assertEquals(error.code, "no_answer")
     })
 })

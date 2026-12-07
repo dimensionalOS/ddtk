@@ -122,6 +122,14 @@ export class FakeClient {
         this.publishers.push(publisher)
         return publisher
     }
+    /** every get() asked: { key, ...options } */
+    queries = []
+    /** get()'s replies for a key (set by a test), by default none */
+    answer = () => []
+    get(key, options) {
+        this.queries.push({ key, ...options })
+        return Promise.resolve(this.answer(key, options))
+    }
     close() {}
 }
 

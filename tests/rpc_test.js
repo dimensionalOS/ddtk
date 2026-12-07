@@ -8,6 +8,8 @@ import {
     decodeCbor,
     DimRpcError,
     encodeCbor,
+    isRpcAddress,
+    moduleAddress,
     MSG_REF,
     msgRef,
     ndarray,
@@ -49,17 +51,51 @@ const decodeMsg = (type, bytes) => {
     return { x: view.getFloat64(8), y: view.getFloat64(16), z: view.getFloat64(24) }
 }
 
-Deno.test("rpcName: <instance id>.<method>, the only form", () => {
+Deno.test("rpcName: <instance>.<method>, the only form", () => {
     assertEquals(rpcName("Navigator.plan_to"), {
         instance: "Navigator",
         method: "plan_to",
         key: "dimos/rpc/Navigator/plan_to",
     })
-    assertEquals(rpcName("fleet/robot0/navigator.plan").key, "dimos/rpc/fleet/robot0/navigator/plan")
+    assertEquals(rpcName("fleet/robot0/navigator.plan").instance, "fleet/robot0/navigator")
+    assertEquals(rpcName("runs/ab12/modules/Arm.stop").key, "dimos/rpc/runs/ab12/modules/Arm/stop")
     for (const bad of ["plan_to", "Navigator/plan_to", "dimos/rpc/Arm/stop", "a.b.c", "/Arm.stop", "Arm.", ".stop"]) {
         assertThrows(() => rpcName(bad), Error, "not a module method")
     }
-    assertEquals(msgRef("geometry_msgs.Twist"), "dimos.msgs.geometry_msgs.Twist:Twist")
+})
+
+// Coordinator.list_modules of a run with one plain instance and two namespaced copies of a class
+const MODULES = [
+    ["Navigator", "dimos.nav.Navigator", ["plan_to"], "runs/ab12/modules/Navigator", "Navigator"],
+    [
+        "GO2Connection",
+        "dimos.go2.GO2Connection",
+        ["stop"],
+        "runs/ab12/modules/robot0/go2connection",
+        "robot0/go2connection",
+    ],
+    [
+        "GO2Connection",
+        "dimos.go2.GO2Connection",
+        ["stop"],
+        "runs/ab12/modules/robot1/go2connection",
+        "robot1/go2connection",
+    ],
+]
+
+Deno.test("moduleAddress: by instance name, else by a class with one instance", () => {
+    assertEquals(moduleAddress(MODULES, "Navigator"), "runs/ab12/modules/Navigator")
+    assertEquals(moduleAddress(MODULES, "robot1/go2connection"), "runs/ab12/modules/robot1/go2connection")
+    const renamed = [["Navigator", "dimos.nav.Navigator", [], "runs/ab12/modules/planner", "planner"]]
+    assertEquals(moduleAddress(renamed, "Navigator"), "runs/ab12/modules/planner")
+    assertEquals(moduleAddress(MODULES, "Arm"), undefined)
+    assertEquals(moduleAddress(null, "Arm"), undefined)
+    assertThrows(() => moduleAddress(MODULES, "GO2Connection"), Error, "robot0/go2connection, robot1/go2connection")
+})
+
+Deno.test("isRpcAddress: the Coordinator and runs/ addresses go as they are", () => {
+    assert(isRpcAddress("Coordinator") && isRpcAddress("runs/ab12/modules/Navigator"))
+    assert(!isRpcAddress("Navigator") && !isRpcAddress("fleet/robot0/navigator"))
 })
 
 Deno.test("decodeCbor: what a dimos module returns", () => {
