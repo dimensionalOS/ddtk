@@ -84,9 +84,39 @@ export function msgTypeOfRef(ref) {
     return `${parts.at(-2)}.${qualname}`
 }
 
-/** A message argument: `value` (a plain object, fields left out are zero) sent as dimos message type `type`. */
-export function rpcMsg(type, value) {
-    return { [MSG_MARK]: true, type, value }
+/**
+ * A message argument: `value` (a plain object, fields left out are zero) sent as dimos message type `type`. Only needed
+ * where the method's signature doesn't name the class (`list[Twist]`, `Twist | None`): a parameter annotated with a
+ * message class gets a plain object converted by itself. `ref` is the Python class (default `msgRef(type)`).
+ */
+export function rpcMsg(type, value, ref = msgRef(type)) {
+    return { [MSG_MARK]: true, type, value, ref }
+}
+
+const isPlainObject = (value) =>
+    value !== null && typeof value === "object" && !value[MSG_MARK] && !value[MSG_REF] && !value[NDARRAY_MARK] &&
+    Object.getPrototypeOf(value) === Object.prototype
+
+/**
+ * `[args, kwargs]` with each plain object given to a message-typed parameter made a message argument. `params` is the
+ * method's from `get_rpc_signatures` (each `{ name, kind, annotation }`, the annotation a message class's
+ * "module:qualname"); `isMsgType(type)` says whether the codec knows "<pkg>.<Type>".
+ */
+export function convertBySignature(params, args, kwargs, isMsgType) {
+    const typeOf = (param) => {
+        const ref = param?.annotation
+        return typeof ref === "string" && ref.includes(":") && isMsgType(msgTypeOfRef(ref)) ? msgTypeOfRef(ref) : null
+    }
+    const convert = (param, value) => {
+        const type = typeOf(param)
+        return type && isPlainObject(value) ? rpcMsg(type, value, param.annotation) : value
+    }
+    const positional = params.filter((param) => ["POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD"].includes(param.kind))
+    const byName = new Map(params.filter((param) => param.kind !== "POSITIONAL_ONLY").map((p) => [p.name, p]))
+    return [
+        args.map((value, index) => convert(positional[index], value)),
+        Object.fromEntries(Object.entries(kwargs).map(([name, value]) => [name, convert(byName.get(name), value)])),
+    ]
 }
 
 /** A NumPy array argument with a shape: `data` is a typed array of every element, row-major. */
@@ -223,7 +253,7 @@ export function encodeCbor(value, encodeMsg) {
         }
         if (value[MSG_MARK] || value[MSG_REF]) {
             const type = value[MSG_MARK] ? value.type : msgTypeOfRef(value[MSG_REF])
-            const ref = value[MSG_MARK] ? msgRef(type) : value[MSG_REF]
+            const ref = value[MSG_MARK] ? value.ref : value[MSG_REF]
             w.head(6, TAG.msg)
             w.head(4, 2)
             write(ref, path, depth + 1)
@@ -538,15 +568,23 @@ export function decodeCbor(bytes, decodeMsg) {
  * @param {any} client the zenoh-gateway client
  * @param {string} name
  * @param {unknown[] | Record<string, unknown> | undefined} args
+ * `params` (the method's from `get_rpc_signatures`) converts plain objects given to message-typed parameters.
  * @param {{ kwargs?: Record<string, unknown>, timeoutMs?: number, encodeMsg: (type: string, value: unknown) => Uint8Array,
- *   decodeMsg: (type: string, bytes: Uint8Array, ref: string) => unknown }} options
+ *   decodeMsg: (type: string, bytes: Uint8Array, ref: string) => unknown, params?: any[],
+ *   isMsgType?: (type: string) => boolean }} options
  */
-export async function callRpc(client, name, args, { kwargs, timeoutMs = 30_000, encodeMsg, decodeMsg }) {
+export async function callRpc(
+    client,
+    name,
+    args,
+    { kwargs, timeoutMs = 30_000, encodeMsg, decodeMsg, params, isMsgType },
+) {
     const key = rpcKey(name)
     const isKwargs = args !== undefined && !Array.isArray(args)
     const positional = isKwargs ? [] : args ?? []
     const keywords = { ...(isKwargs ? args : {}), ...kwargs }
-    const payload = encodeCbor([positional, keywords], encodeMsg)
+    const call = params ? convertBySignature(params, positional, keywords, isMsgType) : [positional, keywords]
+    const payload = encodeCbor(call, encodeMsg)
     const replies = await client.get(key, { payload, timeoutMs, target: "all", consolidation: "none" })
     const reply = replies.find((reply) => !reply.error) ??
         replies.find((reply) => reply.error && String(reply.encoding).endsWith(EXCEPTION_ENCODING))

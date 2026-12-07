@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1"
 import {
     callRpc,
+    convertBySignature,
     decodeCbor,
     DimRpcError,
     encodeCbor,
@@ -140,4 +141,22 @@ Deno.test("callRpc: nobody serving the method is no_answer", async () => {
         DimRpcError,
     )
     assertEquals(error.code, "no_answer")
+})
+
+Deno.test("convertBySignature: plain objects given to message-typed parameters become messages", () => {
+    // get_rpc_signatures' params of `def move(goal: Vector3, speed: float, *, via: Vector3 | None = None)`
+    const params = [
+        { name: "goal", kind: "POSITIONAL_OR_KEYWORD", annotation: "dimos.msgs.geometry_msgs.Vector3:Vector3" },
+        { name: "speed", kind: "POSITIONAL_OR_KEYWORD", annotation: "builtins:float" },
+        { name: "via", kind: "KEYWORD_ONLY", annotation: "builtins:object" },
+    ]
+    const isMsgType = (type) => type === "geometry_msgs.Vector3"
+    const [args, kwargs] = convertBySignature(params, [{ x: 1 }, 0.5], { via: { x: 2 } }, isMsgType)
+    assertEquals(
+        toHex(encodeCbor(args[0], encodeMsg)),
+        toHex(encodeCbor(rpcMsg("geometry_msgs.Vector3", { x: 1 }), encodeMsg)),
+    )
+    assertEquals([args[1], kwargs.via], [0.5, { x: 2 }])
+    const [byName] = convertBySignature(params, [], { goal: { y: 3 } }, isMsgType).slice(1)
+    assertEquals(decodeCbor(encodeCbor(byName.goal, encodeMsg), decodeMsg), { x: 0, y: 3, z: 0 })
 })

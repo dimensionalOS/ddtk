@@ -283,7 +283,8 @@ import { DimApp, DimRpcError, ndarray, rpcMsg } from "./dim-app/mod.js"
 
 const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
 const plan = await app.call("Navigator.plan_to", { x: 1.5, y: -0.2 }) // keyword arguments
-await app.call("Arm.move", [rpcMsg("geometry_msgs.Pose", { position: { x: 0.4 } })]) // positional; a message
+await app.call("Arm.move", [{ position: { x: 0.4 } }]) // `def move(self, pose: Pose)`: sent as a Pose
+await app.call("Arm.path", [[rpcMsg("geometry_msgs.Pose", { position: { x: 0.4 } })]]) // `poses: list[Pose]`
 await app.call("Mapper.mask", [ndarray(new Float32Array(16), [4, 4])]) // a NumPy array (a typed array is 1-D)
 try {
     await app.call("Arm.move", [42])
@@ -296,9 +297,10 @@ try {
 
 A call is what dimos modules send each other (`ZenohRPC`): a zenoh query on `dimos/rpc/<instance>/<method>` with the
 CBOR of `[args, kwargs]`. The instance is the module's name in the running blueprint (its class name, or the instance
-name the blueprint gave it). Nothing converts arguments by type: a message goes as `rpcMsg("<pkg>.<Type>", value)` (the
-LCM bytes plus its dimos class, `dimos.msgs.<pkg>.<Type>:<Type>`), a message a call returned goes back as itself, a
-typed array or `ndarray(data, shape)` is a NumPy array, a Uint8Array is `bytes`, a JS number that is a whole number
+name the blueprint gave it). The first call to an instance asks it for its signatures (`get_rpc_signatures`, what
+`dimos shell` shows), so a plain object given to a parameter annotated with a message class is sent as that message
+(its LCM bytes plus its class). Where the annotation doesn't name the class (`list[Twist]`, `Twist | None`), wrap it:
+`rpcMsg("<pkg>.<Type>", value)`. A message a call returned goes back as itself, a typed array or `ndarray(data, shape)` is a NumPy array, a Uint8Array is `bytes`, a JS number that is a whole number
 is an `int` (pass a float-typed array or 0.5 steps otherwise), a bigint is an `int` up to 64 bits. Results come back
 decoded: messages by type, NumPy arrays as typed arrays (`{ dtype, shape, data }` past 1-D), tuples and sets as arrays,
 dataclasses and pydantic models as their fields, ints past 2^53 as bigints. A failed call rejects with a `DimRpcError`:

@@ -35,9 +35,16 @@ export declare function rpcKey(name: string): string
 export declare function msgRef(type: string): string
 export declare function msgTypeOfRef(ref: string): string
 /** a message argument: `value` sent as dimos message type `type` ("<pkg>.<Type>") */
-export declare function rpcMsg(type: string, value: unknown): RpcMsg
+export declare function rpcMsg(type: string, value: unknown, ref?: string): RpcMsg
 /** a NumPy array argument with a shape (`data` holds every element, row-major) */
 export declare function ndarray(data: ArrayBufferView, shape: number[]): NdArray
+/** `[args, kwargs]` with plain objects given to message-typed parameters (from get_rpc_signatures) made messages */
+export declare function convertBySignature(
+    params: { name: string; kind?: string; annotation?: string | null }[],
+    args: unknown[],
+    kwargs: Record<string, unknown>,
+    isMsgType: (type: string) => boolean,
+): [unknown[], Record<string, unknown>]
 export declare function encodeCbor(value: unknown, encodeMsg: (type: string, value: unknown) => Uint8Array): Uint8Array
 export declare function decodeCbor(
     bytes: Uint8Array,
@@ -50,5 +57,7 @@ export declare function callRpc(
     options: CallOptions & {
         encodeMsg: (type: string, value: unknown) => Uint8Array
         decodeMsg: (type: string, bytes: Uint8Array, ref: string) => unknown
+        params?: { name: string; kind?: string; annotation?: string | null }[]
+        isMsgType?: (type: string) => boolean
     },
 ): Promise<unknown>

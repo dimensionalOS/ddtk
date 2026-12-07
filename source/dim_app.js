@@ -14,7 +14,7 @@
 
 import { getZenoh, updatedOptions } from "./zenoh.js"
 import { rosCodec, rosTypeName, rosTypeOfSample } from "./ros.js"
-import { callRpc } from "./rpc.js"
+import { callRpc, rpcKey } from "./rpc.js"
 
 const MISSING_ENDPOINT = 'DimApp needs msgDecodeEndpoint, e.g. "../../gateways/dimos/msgs.js" ' +
     '(and declare GET /msgs.js under uses: "@dimos-gateway" in dimos.yaml)'
@@ -32,6 +32,8 @@ export class DimApp {
     /** @type {any} the loaded codec module (null until `msgsReady` resolves, or when it couldn't load) */
     msgs = null
     #warned = new Set()
+    /** instance key → its methods' params (from get_rpc_signatures), once fetched */
+    #signatures = new Map()
 
     /**
      * @param {{ msgDecodeEndpoint: string, msgs?: any, href?: string } & import("./zenoh.d.ts").GetZenohOptions} options
@@ -227,8 +229,10 @@ export class DimApp {
     /**
      * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance>.<method>"
      * (the instance is the module's name in the running blueprint, e.g. "Navigator" or "fleet/robot0/arm"). `args` is an
-     * array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an array). A message
-     * argument is `rpcMsg("<pkg>.<Type>", value)` (or a message an earlier call returned); a NumPy array is a typed
+     * array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an array). A plain object
+     * given to a parameter annotated with a message class is encoded as that message (the first call to an instance asks
+     * it for its signatures, `get_rpc_signatures`); elsewhere (`list[Twist]`, `Twist | None`) use
+     * `rpcMsg("<pkg>.<Type>", value)`. A message an earlier call returned goes back as itself. A NumPy array is a typed
      * array, or `ndarray(data, shape)`; a Uint8Array is `bytes`. Resolves to the return value, decoded (see rpc.js's
      * decodeCbor); rejects with a DimRpcError: `code` "exception" (the method raised: `typeName`, `args`, `traceback`),
      * "no_answer" (no module answered within `timeoutMs`, default 30 s, at most the gateway's 60 s) or "bad_reply".
@@ -254,8 +258,35 @@ export class DimApp {
                 return { ref, bytes }
             }
         }
+        const isMsgType = (type) => {
+            try {
+                return Boolean(msgs?.lookup(type))
+            } catch {
+                return false
+            }
+        }
         await this.zenoh.ready
-        return await callRpc(this.zenoh.client, name, args, { ...options, encodeMsg, decodeMsg })
+        const key = rpcKey(name)
+        const method = key.slice(key.lastIndexOf("/") + 1)
+        const signatures = await this.#instanceSignatures(key.slice(0, key.lastIndexOf("/")), { encodeMsg, decodeMsg })
+        const params = signatures?.find((signature) => signature.name === method)?.params
+        return await callRpc(this.zenoh.client, name, args, { ...options, encodeMsg, decodeMsg, params, isMsgType })
+    }
+
+    /** The RpcInfo list of the module at `instanceKey` (dimos/rpc/<instance>), or null when it doesn't answer one. */
+    async #instanceSignatures(instanceKey, codecs) {
+        if (!this.#signatures.has(instanceKey)) {
+            const fetched = callRpc(this.zenoh.client, `${instanceKey}/get_rpc_signatures`, [], codecs).catch(
+                (error) => {
+                    // not a dimos Module (or not up yet): no conversion this time, ask again next call
+                    this.#signatures.delete(instanceKey)
+                    console.debug(`[dim-app] no signatures from ${instanceKey}: ${error?.message ?? error}`)
+                    return null
+                },
+            )
+            this.#signatures.set(instanceKey, fetched)
+        }
+        return await this.#signatures.get(instanceKey)
     }
 
     /**
